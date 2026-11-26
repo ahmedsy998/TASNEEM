@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.graphics.RectF
 import android.net.Uri
 import android.view.TextureView
+import android.view.View
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,11 +26,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,6 +48,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,11 +70,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import com.example.data.QuranDataRepository
@@ -85,6 +98,8 @@ import com.example.model.WatermarkConfig
 import com.example.ui.theme.LocalTasneemColors
 import com.example.ui.theme.TasneemDeepCharcoal
 import com.example.ui.theme.TasneemOrange
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -99,7 +114,7 @@ fun PersistentLivePreviewPanel(
     surahNameAr: String,
     selectedVerses: List<QuranVerse>,
     reciterNameAr: String,
-    playbackSyncState: PlaybackSyncState,
+    playbackSyncStateFlow: StateFlow<PlaybackSyncState>,
     audioDownloadState: AudioDownloadState,
     phoneMedia: PhoneMediaBackground,
     textStyle: QuranTextStyleConfig,
@@ -118,6 +133,7 @@ fun PersistentLivePreviewPanel(
     onToggleFullscreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val playbackSyncState by playbackSyncStateFlow.collectAsStateWithLifecycle()
     val colors = LocalTasneemColors.current
     val activeVerse = selectedVerses.find { it.verseNumber == playbackSyncState.activeVerseNumber }
         ?: selectedVerses.firstOrNull()
@@ -581,68 +597,146 @@ private fun PhoneBackgroundVideoSurface(
     val context = LocalContext.current
     val curatedRepo = remember(context) { com.example.data.CuratedBackgroundMediaRepository(context) }
     val curatedItem = remember(phoneMedia.curatedItemId) {
-        curatedRepo.findItemById(phoneMedia.curatedItemId)
-            ?: curatedRepo.allItems.firstOrNull { it.isVideo }
+        phoneMedia.curatedItemId?.takeIf { it.isNotBlank() }?.let { curatedRepo.findItemById(it) }
     }
 
     var hasRenderedHardwareVideoFrame by remember(videoUriString) { mutableStateOf(false) }
-    var videoWidth by remember(videoUriString) { mutableStateOf(0) }
-    var videoHeight by remember(videoUriString) { mutableStateOf(0) }
-    var liveClockMs by remember { mutableStateOf(0L) }
+    var playbackState by remember(videoUriString) { mutableIntStateOf(Player.STATE_IDLE) }
+    var playerErrorMessageAr by remember(videoUriString) { mutableStateOf<String?>(null) }
+    var videoWidth by remember(videoUriString) { mutableIntStateOf(0) }
+    var videoHeight by remember(videoUriString) { mutableIntStateOf(0) }
+    var pixelWidthHeightRatio by remember(videoUriString) { mutableFloatStateOf(1f) }
+    var liveClockMs by remember { mutableLongStateOf(0L) }
+    var retryToken by remember(videoUriString) { mutableIntStateOf(0) }
 
-    // Continuous 30fps live animation clock so curated/procedural videos and fallback previews
-    // display smooth continuous motion in the fixed top editor preview at all times.
-    LaunchedEffect(videoUriString, phoneMedia.curatedItemId) {
-        val startNs = System.nanoTime()
-        while (true) {
-            androidx.compose.runtime.withFrameNanos { nowNs ->
-                liveClockMs = ((nowNs - startNs) / 1_000_000L).coerceAtLeast(0L)
-            }
+    val parsedUri = remember(videoUriString) { Uri.parse(videoUriString) }
+    val isMissingLocalFile = remember(videoUriString, retryToken) {
+        if (parsedUri.scheme == "file") {
+            val filePath = parsedUri.path
+            filePath.isNullOrBlank() || !File(filePath).let { it.exists() && it.length() > 0L }
+        } else {
+            false
         }
     }
 
-    val bgPlayer = remember(videoUriString) {
-        ExoPlayer.Builder(context).build().apply {
-            volume = 0f // Muted background video; Quranic recitation is the audio track
-            repeatMode = if (phoneMedia.loopVideoInExport) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
-            setMediaItem(MediaItem.fromUri(Uri.parse(videoUriString)))
-            prepare()
-            playWhenReady = true
-        }
-    }
-
-    DisposableEffect(bgPlayer) {
-        val listener = object : Player.Listener {
-            override fun onRenderedFirstFrame() {
-                hasRenderedHardwareVideoFrame = true
-            }
-
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    videoWidth = videoSize.width
-                    videoHeight = videoSize.height
+    // Run procedural animation clock ONLY when rendering a curated background scene without hardware frames
+    LaunchedEffect(curatedItem, hasRenderedHardwareVideoFrame, videoUriString) {
+        if (curatedItem != null && !hasRenderedHardwareVideoFrame) {
+            val startNs = System.nanoTime()
+            while (true) {
+                androidx.compose.runtime.withFrameNanos { nowNs ->
+                    liveClockMs = ((nowNs - startNs) / 1_000_000L).coerceAtLeast(0L)
                 }
             }
         }
-        bgPlayer.addListener(listener)
-        onDispose {
-            bgPlayer.removeListener(listener)
-            bgPlayer.release()
+    }
+
+    val bgPlayer = remember(videoUriString, retryToken) {
+        if (isMissingLocalFile) {
+            playerErrorMessageAr = "تعذر العثور على ملف الفيديو المختار."
+            null
+        } else {
+            ExoPlayer.Builder(context).build().apply {
+                volume = 0f // Muted background video; Quranic recitation is the audio track
+                repeatMode = if (phoneMedia.loopVideoInExport) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+                setMediaItem(MediaItem.fromUri(parsedUri))
+                prepare()
+                playWhenReady = true
+            }
         }
     }
 
-    LaunchedEffect(phoneMedia.loopVideoInExport) {
-        bgPlayer.repeatMode = if (phoneMedia.loopVideoInExport) {
+    var attachedTextureView by remember { mutableStateOf<TextureView?>(null) }
+
+    DisposableEffect(bgPlayer) {
+        if (bgPlayer == null) {
+            onDispose { }
+        } else {
+            val listener = object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    hasRenderedHardwareVideoFrame = true
+                    playerErrorMessageAr = null
+                }
+
+                override fun onPlaybackStateChanged(state: Int) {
+                    playbackState = state
+                    if (state == Player.STATE_READY) {
+                        playerErrorMessageAr = null
+                    }
+                }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        videoWidth = videoSize.width
+                        videoHeight = videoSize.height
+                        pixelWidthHeightRatio = if (videoSize.pixelWidthHeightRatio > 0f) {
+                            videoSize.pixelWidthHeightRatio
+                        } else {
+                            1f
+                        }
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    hasRenderedHardwareVideoFrame = false
+                    playerErrorMessageAr = when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+                        PlaybackException.ERROR_CODE_IO_NO_PERMISSION ->
+                            "تعذر الوصول إلى ملف الفيديو المختار من الهاتف."
+                        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+                            "صيغة أو ترميز الفيديو غير مدعوم على هذا الجهاز."
+                        else -> "تعذر تشغيل ملف الفيديو المختار. اضغط لإعادة المحاولة."
+                    }
+                }
+            }
+            bgPlayer.addListener(listener)
+            onDispose {
+                bgPlayer.removeListener(listener)
+                attachedTextureView?.let { tv ->
+                    bgPlayer.clearVideoTextureView(tv)
+                    if (tv.tag === bgPlayer) {
+                        tv.tag = null
+                    }
+                }
+                attachedTextureView = null
+                bgPlayer.release()
+            }
+        }
+    }
+
+    LaunchedEffect(bgPlayer, phoneMedia.loopVideoInExport) {
+        bgPlayer?.repeatMode = if (phoneMedia.loopVideoInExport) {
             Player.REPEAT_MODE_ALL
         } else {
             Player.REPEAT_MODE_OFF
         }
     }
 
-    LaunchedEffect(isPlaying, videoUriString) {
-        if (!bgPlayer.isPlaying) {
+    LaunchedEffect(bgPlayer, isPlaying, videoUriString) {
+        if (bgPlayer != null && playerErrorMessageAr == null) {
             bgPlayer.playWhenReady = true
-            bgPlayer.play()
+            if (!bgPlayer.isPlaying && playbackState != Player.STATE_ENDED) {
+                bgPlayer.play()
+            }
+        }
+    }
+
+    val latestVideoWidth by rememberUpdatedState(videoWidth)
+    val latestVideoHeight by rememberUpdatedState(videoHeight)
+    val latestPixelRatio by rememberUpdatedState(pixelWidthHeightRatio)
+    val latestCropMode by rememberUpdatedState(phoneMedia.cropMode)
+
+    LaunchedEffect(attachedTextureView, videoWidth, videoHeight, pixelWidthHeightRatio, phoneMedia.cropMode) {
+        attachedTextureView?.let { tv ->
+            applyTextureViewScaleMatrix(
+                textureView = tv,
+                videoWidth = videoWidth,
+                videoHeight = videoHeight,
+                pixelWidthHeightRatio = pixelWidthHeightRatio,
+                cropMode = phoneMedia.cropMode
+            )
         }
     }
 
@@ -657,7 +751,7 @@ private fun PhoneBackgroundVideoSurface(
                 translationY = offsetY
             }
     ) {
-        // Fallback / Curated Continuous Motion Canvas (visible for curated videos or before first hardware frame)
+        // Curated continuous motion canvas (only for curated library video items before/without hardware surface)
         if (!hasRenderedHardwareVideoFrame && curatedItem != null) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val durMs = (phoneMedia.durationMs.takeIf { it > 0L } ?: 6000L).coerceAtLeast(1000L)
@@ -679,24 +773,45 @@ private fun PhoneBackgroundVideoSurface(
             }
         }
 
-        // Hardware ExoPlayer TextureView for real phone & MP4 videos
-        AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).also { textureView ->
-                    bgPlayer.setVideoTextureView(textureView)
-                }
-            },
-            update = { textureView ->
-                bgPlayer.setVideoTextureView(textureView)
-                applyTextureViewScaleMatrix(
-                    textureView = textureView,
-                    videoWidth = videoWidth,
-                    videoHeight = videoHeight,
-                    cropMode = phoneMedia.cropMode
-                )
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        // Hardware ExoPlayer TextureView for real phone & MP4/content URI videos
+        if (bgPlayer != null) {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).also { textureView ->
+                        textureView.isOpaque = false
+                        textureView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                            (v as? TextureView)?.let { tv ->
+                                applyTextureViewScaleMatrix(
+                                    textureView = tv,
+                                    videoWidth = latestVideoWidth,
+                                    videoHeight = latestVideoHeight,
+                                    pixelWidthHeightRatio = latestPixelRatio,
+                                    cropMode = latestCropMode
+                                )
+                            }
+                        }
+                        attachedTextureView = textureView
+                        textureView.tag = bgPlayer
+                        bgPlayer.setVideoTextureView(textureView)
+                    }
+                },
+                update = { textureView ->
+                    attachedTextureView = textureView
+                    if (textureView.tag !== bgPlayer) {
+                        textureView.tag = bgPlayer
+                        bgPlayer.setVideoTextureView(textureView)
+                    }
+                    applyTextureViewScaleMatrix(
+                        textureView = textureView,
+                        videoWidth = videoWidth,
+                        videoHeight = videoHeight,
+                        pixelWidthHeightRatio = pixelWidthHeightRatio,
+                        cropMode = phoneMedia.cropMode
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Apply brightness shift overlay if non-zero
         if (kotlin.math.abs(phoneMedia.brightness) > 0.01f) {
@@ -708,6 +823,85 @@ private fun PhoneBackgroundVideoSurface(
                     .background(tint)
             )
         }
+
+        // Loading / Buffering indicator for phone videos while preparing first frame
+        if (curatedItem == null && playerErrorMessageAr == null &&
+            (!hasRenderedHardwareVideoFrame || playbackState == Player.STATE_BUFFERING)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(TasneemDeepCharcoal.copy(alpha = 0.55f))
+                    .testTag("video_preview_loading_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = TasneemOrange,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = "جاري تجهيز معاينة الفيديو...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        // Graceful Error & Retry overlay if video fails to load or format is unsupported
+        if (playerErrorMessageAr != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(TasneemDeepCharcoal.copy(alpha = 0.84f))
+                    .padding(16.dp)
+                    .testTag("video_preview_error_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = Color(0xFFFF8A65),
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = playerErrorMessageAr!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFFCCBC),
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = {
+                            playerErrorMessageAr = null
+                            hasRenderedHardwareVideoFrame = false
+                            retryToken++
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TasneemOrange,
+                            contentColor = TasneemDeepCharcoal
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("إعادة المحاولة", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -715,13 +909,15 @@ private fun applyTextureViewScaleMatrix(
     textureView: TextureView,
     videoWidth: Int,
     videoHeight: Int,
+    pixelWidthHeightRatio: Float = 1f,
     cropMode: MediaCropMode
 ) {
     val viewW = textureView.width.toFloat()
     val viewH = textureView.height.toFloat()
     if (viewW <= 0f || viewH <= 0f || videoWidth <= 0 || videoHeight <= 0) return
 
-    val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
+    val effectiveVideoW = videoWidth.toFloat() * pixelWidthHeightRatio.coerceAtLeast(0.5f)
+    val videoRatio = effectiveVideoW / videoHeight.toFloat()
     val viewRatio = viewW / viewH
 
     var scaleX = 1f

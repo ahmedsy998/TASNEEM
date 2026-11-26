@@ -26,6 +26,7 @@ import com.example.model.QuranTextAlignment
 import com.example.model.QuranTextStyleConfig
 import com.example.model.QuranVerse
 import com.example.model.RecitationHeaderConfig
+import com.example.model.SocialIconStyle
 import com.example.model.SocialPlatform
 import com.example.model.VerseAudioSegment
 import com.example.model.VerseTransitionConfig
@@ -706,11 +707,11 @@ class VideoFrameCanvasRenderer(private val context: Context) {
                 drawSocialPlatformVectorIcon(
                     canvas = canvas,
                     platform = platform,
+                    style = watermarkConfig.socialIconStyle,
                     cx = cx,
                     cy = iconsCenterY,
                     size = iconSizePx,
-                    alphaInt = alphaInt,
-                    scaleFactor = scaleFactor
+                    alphaInt = alphaInt
                 )
             }
         }
@@ -725,76 +726,154 @@ class VideoFrameCanvasRenderer(private val context: Context) {
 
     /**
      * Draws clean, recognizable vector icons for Facebook, Instagram, TikTok, and YouTube
-     * in the approved Tasneem Orange (#E8872F) without platform names or usernames.
+     * across all 6 SocialIconStyle options in approved Tasneem Orange (#E8872F)
+     * without platform names or usernames.
      */
     private fun drawSocialPlatformVectorIcon(
         canvas: Canvas,
         platform: SocialPlatform,
+        style: SocialIconStyle,
         cx: Float,
         cy: Float,
         size: Float,
-        alphaInt: Int,
-        scaleFactor: Float
+        alphaInt: Int
     ) {
         val r = size / 2f
-        // Subtle dark circular backdrop so orange vector icon pops against any video background
-        badgePaint.color = Color.argb((alphaInt * 0.48f).toInt(), 24, 28, 33)
-        canvas.drawCircle(cx, cy, r * 1.12f, badgePaint)
+        val orangeColor = Color.argb(alphaInt, 232, 135, 47) // #E8872F
+        val cutoutColor = Color.argb(alphaInt, 24, 28, 33)
+
+        val innerStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = (size * 0.095f).coerceAtLeast(2f)
+            color = orangeColor
+        }
+        val innerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.FILL
+            color = orangeColor
+        }
+
+        when (style) {
+            SocialIconStyle.OUTLINE -> {
+                badgePaint.color = Color.argb((alphaInt * 0.48f).toInt(), 24, 28, 33)
+                canvas.drawCircle(cx, cy, r * 1.12f, badgePaint)
+            }
+            SocialIconStyle.SOLID -> {
+                badgePaint.color = orangeColor
+                val solidBox = RectF(cx - r * 0.92f, cy - r * 0.92f, cx + r * 0.92f, cy + r * 0.92f)
+                canvas.drawRoundRect(solidBox, r * 0.36f, r * 0.36f, badgePaint)
+                innerStrokePaint.color = cutoutColor
+                innerFillPaint.color = cutoutColor
+                innerStrokePaint.strokeWidth = (size * 0.11f).coerceAtLeast(2.2f)
+            }
+            SocialIconStyle.ROUNDED -> {
+                badgePaint.color = Color.argb((alphaInt * 0.56f).toInt(), 24, 28, 33)
+                val bgBox = RectF(cx - r * 0.96f, cy - r * 0.96f, cx + r * 0.96f, cy + r * 0.96f)
+                canvas.drawRoundRect(bgBox, r * 0.52f, r * 0.52f, badgePaint)
+                innerStrokePaint.strokeWidth = (size * 0.10f).coerceAtLeast(2f)
+                canvas.drawRoundRect(bgBox, r * 0.52f, r * 0.52f, innerStrokePaint)
+            }
+            SocialIconStyle.CIRCULAR -> {
+                badgePaint.color = orangeColor
+                canvas.drawCircle(cx, cy, r * 0.96f, badgePaint)
+                innerStrokePaint.color = cutoutColor
+                innerFillPaint.color = cutoutColor
+                innerStrokePaint.strokeWidth = (size * 0.105f).coerceAtLeast(2f)
+            }
+            SocialIconStyle.MINIMAL -> {
+                badgePaint.color = Color.argb((alphaInt * 0.25f).toInt(), 24, 28, 33)
+                canvas.drawCircle(cx, cy, r * 1.05f, badgePaint)
+                innerStrokePaint.strokeWidth = (size * 0.105f).coerceAtLeast(2f)
+            }
+            SocialIconStyle.MODERN -> {
+                badgePaint.color = Color.argb((alphaInt * 0.52f).toInt(), 24, 28, 33)
+                val outerBox = RectF(cx - r * 0.96f, cy - r * 0.96f, cx + r * 0.96f, cy + r * 0.96f)
+                canvas.drawRoundRect(outerBox, r * 0.34f, r * 0.34f, badgePaint)
+                val outerStroke = Paint(innerStrokePaint).apply {
+                    strokeWidth = (size * 0.065f).coerceAtLeast(1.5f)
+                    color = Color.argb((alphaInt * 0.72f).toInt(), 232, 135, 47)
+                }
+                canvas.drawRoundRect(outerBox, r * 0.34f, r * 0.34f, outerStroke)
+                val innerAccent = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.style = Paint.Style.FILL
+                    color = Color.argb((alphaInt * 0.22f).toInt(), 232, 135, 47)
+                }
+                val accentBox = RectF(cx - r * 0.72f, cy - r * 0.72f, cx + r * 0.72f, cy + r * 0.72f)
+                canvas.drawRoundRect(accentBox, r * 0.26f, r * 0.26f, innerAccent)
+            }
+        }
+
+        val hasOuterPlatformFrame = style == SocialIconStyle.OUTLINE || style == SocialIconStyle.ROUNDED
+        val glyphScale = when (style) {
+            SocialIconStyle.SOLID, SocialIconStyle.CIRCULAR -> 0.88f
+            SocialIconStyle.MINIMAL -> 1.08f
+            else -> 0.96f
+        }
+        val gr = r * glyphScale
 
         when (platform) {
             SocialPlatform.FACEBOOK -> {
-                // Rounded square outline + stylized 'f'
-                val box = RectF(cx - r * 0.78f, cy - r * 0.78f, cx + r * 0.78f, cy + r * 0.78f)
-                canvas.drawRoundRect(box, r * 0.36f, r * 0.36f, socialIconStrokePaint)
-                val fPath = Path().apply {
-                    moveTo(cx + r * 0.22f, cy - r * 0.46f)
-                    lineTo(cx + r * 0.05f, cy - r * 0.46f)
-                    cubicTo(cx - r * 0.12f, cy - r * 0.46f, cx - r * 0.14f, cy - r * 0.30f, cx - r * 0.14f, cy - r * 0.12f)
-                    lineTo(cx - r * 0.14f, cy + r * 0.52f)
-                    moveTo(cx - r * 0.32f, cy - r * 0.04f)
-                    lineTo(cx + r * 0.20f, cy - r * 0.04f)
+                if (style == SocialIconStyle.OUTLINE) {
+                    val box = RectF(cx - gr * 0.78f, cy - gr * 0.78f, cx + gr * 0.78f, cy + gr * 0.78f)
+                    canvas.drawRoundRect(box, gr * 0.36f, gr * 0.36f, innerStrokePaint)
+                } else if (style == SocialIconStyle.MODERN) {
+                    val box = RectF(cx - gr * 0.68f, cy - gr * 0.68f, cx + gr * 0.68f, cy + gr * 0.68f)
+                    canvas.drawRoundRect(box, gr * 0.28f, gr * 0.28f, innerStrokePaint)
                 }
-                canvas.drawPath(fPath, socialIconStrokePaint)
+                val fPath = Path().apply {
+                    moveTo(cx + gr * 0.22f, cy - gr * 0.46f)
+                    lineTo(cx + gr * 0.05f, cy - gr * 0.46f)
+                    cubicTo(cx - gr * 0.12f, cy - gr * 0.46f, cx - gr * 0.14f, cy - gr * 0.30f, cx - gr * 0.14f, cy - gr * 0.12f)
+                    lineTo(cx - gr * 0.14f, cy + gr * 0.52f)
+                    moveTo(cx - gr * 0.32f, cy - gr * 0.04f)
+                    lineTo(cx + gr * 0.20f, cy - gr * 0.04f)
+                }
+                canvas.drawPath(fPath, innerStrokePaint)
             }
 
             SocialPlatform.INSTAGRAM -> {
-                // Camera rounded square, inner lens circle, and top-right flash dot
-                val box = RectF(cx - r * 0.78f, cy - r * 0.78f, cx + r * 0.78f, cy + r * 0.78f)
-                canvas.drawRoundRect(box, r * 0.42f, r * 0.42f, socialIconStrokePaint)
-                canvas.drawCircle(cx, cy, r * 0.36f, socialIconStrokePaint)
-                canvas.drawCircle(cx + r * 0.42f, cy - r * 0.42f, r * 0.095f, socialIconFillPaint)
+                if (style != SocialIconStyle.ROUNDED) {
+                    val boxSize = if (style == SocialIconStyle.MINIMAL) 0.72f else 0.66f
+                    val box = RectF(cx - gr * boxSize, cy - gr * boxSize, cx + gr * boxSize, cy + gr * boxSize)
+                    canvas.drawRoundRect(box, gr * 0.38f, gr * 0.38f, innerStrokePaint)
+                }
+                canvas.drawCircle(cx, cy, gr * 0.33f, innerStrokePaint)
+                canvas.drawCircle(cx + gr * 0.38f, cy - gr * 0.38f, gr * 0.095f, innerFillPaint)
             }
 
             SocialPlatform.TIKTOK -> {
-                // Recognizable TikTok eighth-note vector icon
                 val notePath = Path().apply {
-                    moveTo(cx + r * 0.12f, cy - r * 0.56f)
-                    lineTo(cx + r * 0.12f, cy + r * 0.22f)
-                    // Top right wave flag
-                    moveTo(cx + r * 0.12f, cy - r * 0.56f)
+                    moveTo(cx + gr * 0.12f, cy - gr * 0.56f)
+                    lineTo(cx + gr * 0.12f, cy + gr * 0.22f)
+                    moveTo(cx + gr * 0.12f, cy - gr * 0.56f)
                     cubicTo(
-                        cx + r * 0.18f, cy - r * 0.30f,
-                        cx + r * 0.38f, cy - r * 0.18f,
-                        cx + r * 0.54f, cy - r * 0.16f
+                        cx + gr * 0.18f, cy - gr * 0.30f,
+                        cx + gr * 0.38f, cy - gr * 0.18f,
+                        cx + gr * 0.54f, cy - gr * 0.16f
                     )
                 }
-                canvas.drawPath(notePath, socialIconStrokePaint)
-                // Note loop at bottom-left
-                val loopRect = RectF(cx - r * 0.46f, cy - r * 0.04f, cx + r * 0.12f, cy + r * 0.54f)
-                canvas.drawArc(loopRect, 35f, 295f, false, socialIconStrokePaint)
+                canvas.drawPath(notePath, innerStrokePaint)
+                val loopRect = RectF(cx - gr * 0.46f, cy - gr * 0.04f, cx + gr * 0.12f, cy + gr * 0.54f)
+                canvas.drawArc(loopRect, 35f, 295f, false, innerStrokePaint)
             }
 
             SocialPlatform.YOUTUBE -> {
-                // Rounded play screen + central triangle
-                val screen = RectF(cx - r * 0.85f, cy - r * 0.60f, cx + r * 0.85f, cy + r * 0.60f)
-                canvas.drawRoundRect(screen, r * 0.32f, r * 0.32f, socialIconStrokePaint)
+                if (hasOuterPlatformFrame || style == SocialIconStyle.MINIMAL) {
+                    val screen = RectF(cx - gr * 0.85f, cy - gr * 0.60f, cx + gr * 0.85f, cy + gr * 0.60f)
+                    canvas.drawRoundRect(screen, gr * 0.32f, gr * 0.32f, innerStrokePaint)
+                } else if (style == SocialIconStyle.MODERN) {
+                    val screen = RectF(cx - gr * 0.72f, cy - gr * 0.52f, cx + gr * 0.72f, cy + gr * 0.52f)
+                    canvas.drawRoundRect(screen, gr * 0.26f, gr * 0.26f, innerStrokePaint)
+                }
+                val triScale = if (style == SocialIconStyle.SOLID || style == SocialIconStyle.CIRCULAR) 1.35f else 1.0f
                 val playTriangle = Path().apply {
-                    moveTo(cx - r * 0.20f, cy - r * 0.28f)
-                    lineTo(cx + r * 0.32f, cy)
-                    lineTo(cx - r * 0.20f, cy + r * 0.28f)
+                    moveTo(cx - gr * 0.20f * triScale, cy - gr * 0.28f * triScale)
+                    lineTo(cx + gr * 0.34f * triScale, cy)
+                    lineTo(cx - gr * 0.20f * triScale, cy + gr * 0.28f * triScale)
                     close()
                 }
-                canvas.drawPath(playTriangle, socialIconFillPaint)
+                canvas.drawPath(playTriangle, innerFillPaint)
             }
         }
     }

@@ -37,6 +37,7 @@ import com.example.model.QuranTextStyleConfig
 import com.example.model.QuranVerse
 import com.example.model.RecitationHeaderConfig
 import com.example.model.ReciterInfo
+import com.example.model.SocialIconStyle
 import com.example.model.SocialPlatform
 import com.example.model.SurahInfo
 import com.example.model.TextColorOption
@@ -51,6 +52,7 @@ import com.example.model.WatermarkPresetPosition
 import com.example.ui.theme.AppColorTheme
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.InterfaceBackgroundStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,6 +61,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class TasneemScreen {
@@ -84,6 +87,7 @@ data class StudioUiState(
     val selectedReciter: ReciterInfo,
     val audioDownloadState: AudioDownloadState = AudioDownloadState.Idle,
     val phoneMedia: PhoneMediaBackground = PhoneMediaBackground(),
+    val isImportingMedia: Boolean = false,
     val mediaImportMessageAr: String? = null,
     val textStyle: QuranTextStyleConfig = QuranTextStyleConfig(),
     val importedFonts: List<CustomImportedFont> = emptyList(),
@@ -148,6 +152,7 @@ class TasneemViewModel(application: Application) : AndroidViewModel(application)
 
     private var downloadJob: Job? = null
     private var exportJob: Job? = null
+    private var mediaImportJob: Job? = null
 
     init {
         loadVersesForCurrentSelection(autoDownloadAudio = true)
@@ -437,29 +442,42 @@ class TasneemViewModel(application: Application) : AndroidViewModel(application)
     fun onPhoneMediaPicked(uri: Uri?, isVideo: Boolean) {
         if (uri == null) return
         val currentMedia = _uiState.value.phoneMedia
-        val importRes = mediaImportManager.importMediaUri(uri, isVideo, currentMedia)
-        importRes.fold(
-            onSuccess = { imported ->
-                updateAndPersistSettings {
-                    it.copy(
-                        phoneMedia = imported.copy(curatedItemId = null),
-                        mediaImportMessageAr = if (imported.isVideo) {
-                            "تم استيراد الفيديو من الهاتف بنجاح: ${imported.fileName}"
-                        } else {
-                            "تم استيراد الصورة من الهاتف بنجاح: ${imported.fileName}"
-                        },
-                        exportState = VideoExportState.Idle
-                    )
-                }
-            },
-            onFailure = { err ->
-                _uiState.update {
-                    it.copy(
-                        mediaImportMessageAr = err.localizedMessage ?: "تعذر استيراد الملف من الهاتف"
-                    )
-                }
+        mediaImportJob?.cancel()
+        mediaImportJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isImportingMedia = true,
+                    mediaImportMessageAr = if (isVideo) "جاري تجهيز واستيراد الفيديو من الهاتف..." else "جاري استيراد الصورة من الهاتف..."
+                )
             }
-        )
+            val importRes = withContext(Dispatchers.IO) {
+                mediaImportManager.importMediaUri(uri, isVideo, currentMedia)
+            }
+            importRes.fold(
+                onSuccess = { imported ->
+                    updateAndPersistSettings {
+                        it.copy(
+                            phoneMedia = imported.copy(curatedItemId = null),
+                            isImportingMedia = false,
+                            mediaImportMessageAr = if (imported.isVideo) {
+                                "تم استيراد الفيديو من الهاتف بنجاح: ${imported.fileName}"
+                            } else {
+                                "تم استيراد الصورة من الهاتف بنجاح: ${imported.fileName}"
+                            },
+                            exportState = VideoExportState.Idle
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isImportingMedia = false,
+                            mediaImportMessageAr = err.localizedMessage ?: "تعذر استيراد الملف من الهاتف"
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun selectCuratedBackgroundItem(item: CuratedBackgroundMediaItem) {
@@ -577,39 +595,45 @@ class TasneemViewModel(application: Application) : AndroidViewModel(application)
 
     fun onCustomFontPickedFromPhone(uri: Uri?) {
         if (uri == null) return
-        val result = quranFontManager.importFontFromUri(uri)
-        result.fold(
-            onSuccess = { importRes ->
-                val updatedList = quranFontManager.getImportedFonts()
-                val autoEnableFallback = if (importRes.importedFont.validationReport.requiresFallbackForQuran) {
-                    true
-                } else {
-                    _uiState.value.textStyle.enableQuranicFontFallback
-                }
-                updateAndPersistSettings {
-                    it.copy(
-                        importedFonts = updatedList,
-                        textStyle = it.textStyle.copy(
-                            selectedFontId = importRes.importedFont.id,
-                            customFontFilePath = importRes.importedFont.localFilePath,
-                            customFontDisplayName = importRes.importedFont.displayName,
-                            enableQuranicFontFallback = autoEnableFallback
-                        ),
-                        activeFontValidationReport = importRes.importedFont.validationReport,
-                        fontImportMessageAr = importRes.messageAr,
-                        fontImportWarningAr = importRes.warningAr
-                    )
-                }
-            },
-            onFailure = { err ->
-                _uiState.update {
-                    it.copy(
-                        fontImportMessageAr = null,
-                        fontImportWarningAr = err.localizedMessage ?: "تعذر استيراد ملف الخط من الهاتف."
-                    )
-                }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                quranFontManager.importFontFromUri(uri)
             }
-        )
+            result.fold(
+                onSuccess = { importRes ->
+                    val updatedList = withContext(Dispatchers.IO) {
+                        quranFontManager.getImportedFonts()
+                    }
+                    val autoEnableFallback = if (importRes.importedFont.validationReport.requiresFallbackForQuran) {
+                        true
+                    } else {
+                        _uiState.value.textStyle.enableQuranicFontFallback
+                    }
+                    updateAndPersistSettings {
+                        it.copy(
+                            importedFonts = updatedList,
+                            textStyle = it.textStyle.copy(
+                                selectedFontId = importRes.importedFont.id,
+                                customFontFilePath = importRes.importedFont.localFilePath,
+                                customFontDisplayName = importRes.importedFont.displayName,
+                                enableQuranicFontFallback = autoEnableFallback
+                            ),
+                            activeFontValidationReport = importRes.importedFont.validationReport,
+                            fontImportMessageAr = importRes.messageAr,
+                            fontImportWarningAr = importRes.warningAr
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            fontImportMessageAr = null,
+                            fontImportWarningAr = err.localizedMessage ?: "تعذر استيراد ملف الخط من الهاتف."
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun importCustomFontFromFile(file: File, originalFileNameOverride: String? = null): Result<CustomImportedFont> {
@@ -1013,6 +1037,16 @@ class TasneemViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateSocialIconStyle(style: SocialIconStyle) {
+        updateAndPersistSettings {
+            it.copy(watermark = it.watermark.copy(socialIconStyle = style))
+        }
+    }
+
+    fun resetSocialIconStyle() {
+        updateSocialIconStyle(SocialIconStyle.OUTLINE)
+    }
+
     fun updateSocialIconsSizeDp(sizeDp: Float) {
         updateAndPersistSettings {
             it.copy(watermark = it.watermark.copy(socialIconsSizeDp = sizeDp.coerceIn(12f, 34f)))
@@ -1034,6 +1068,7 @@ class TasneemViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 watermark = it.watermark.copy(
                     selectedSocialPlatforms = emptySet(),
+                    socialIconStyle = SocialIconStyle.OUTLINE,
                     socialIconsSizeDp = 18f,
                     socialIconsOffsetY = 0f
                 )

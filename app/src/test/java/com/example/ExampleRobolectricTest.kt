@@ -5,6 +5,19 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.text.style.ForegroundColorSpan
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AcousticSpeechEnvelope
 import com.example.data.AudioDownloadManager
@@ -26,6 +39,7 @@ import com.example.model.PhoneMediaBackground
 import com.example.model.QuranTextStyleConfig
 import com.example.model.QuranVerse
 import com.example.model.RecitationHeaderConfig
+import com.example.model.SocialIconStyle
 import com.example.model.SocialPlatform
 import com.example.model.TransitionEffectType
 import com.example.model.VerseAudioSegment
@@ -34,16 +48,19 @@ import com.example.model.VideoAspectRatio
 import com.example.model.VideoResolution
 import com.example.model.WatermarkConfig
 import com.example.model.WordTiming
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -52,6 +69,9 @@ import java.nio.charset.StandardCharsets
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
 
     @Test
     fun `read Tasneem app_name and verify 114 surahs and Madinah Mushaf defaults`() {
@@ -496,7 +516,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `PERSISTENT SETTINGS & DEFAULTS - Fares Abbad default reciter, rattil_official_2026 default signature, automatic Fade In Out, and full settings persistence across restart`() {
+    fun `PERSISTENT SETTINGS & DEFAULTS - Fares Abbad default reciter, rattil_official_2026 default signature, automatic Fade In Out, and full settings persistence across restart`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val reciterRepo = ReciterRepository()
         val fontManager = QuranFontManager(app)
@@ -514,6 +534,7 @@ class ExampleRobolectricTest {
         assertEquals("fares_abbad", freshState.selectedReciter.id)
         assertEquals("فارس عباد", freshState.selectedReciter.nameAr)
         assertEquals("rattil.official.2026", freshState.watermark.signatureText)
+        assertEquals(SocialIconStyle.OUTLINE, freshState.watermark.socialIconStyle)
         assertEquals(TransitionEffectType.FADE_IN_OUT, freshState.verseTransition.effectType)
 
         // 2. Customize all user settings via TasneemViewModel and verify automatic persistence
@@ -542,25 +563,35 @@ class ExampleRobolectricTest {
         // Customize recitation header settings
         vm1.updateSurahHeaderElement { it.copy(fontSizeSp = 25f, colorHex = 0xFFE8872F) }
 
-        // Customize background media selection & adjustments via ViewModel
+        // Customize background media selection & adjustments via ViewModel (awaits background IO import)
         val bgFile = File(app.filesDir, "persisted_test_bg.png")
         val testBmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
         bgFile.outputStream().use { out ->
             testBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
         vm1.onPhoneMediaPicked(android.net.Uri.fromFile(bgFile), isVideo = false)
+        repeat(80) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (!vm1.uiState.value.isImportingMedia && vm1.uiState.value.phoneMedia.uriString != null) return@repeat
+            delay(25)
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         vm1.updateMediaDimLevel(0.68f)
         vm1.updateMediaScale(1.25f)
 
-        // Customize personal signature & social media icons
+        // Customize personal signature, social media platforms & icon style
         vm1.updateSignatureText("my.custom.signature.2026")
         vm1.toggleSocialPlatform(SocialPlatform.INSTAGRAM)
         vm1.toggleSocialPlatform(SocialPlatform.YOUTUBE)
+        vm1.updateSocialIconStyle(SocialIconStyle.CIRCULAR)
         vm1.updateSocialIconsSizeDp(24f)
 
         // Customize aspect ratio and resolution
         vm1.updateAspectRatio(VideoAspectRatio.LANDSCAPE_16_9)
         vm1.updateVideoResolution(VideoResolution.RES_720P)
+
+        // Wait briefly for IO persistence flush
+        delay(80)
 
         // 3. Simulate application closure and device restart by creating a brand-new StudioSettingsManager & ViewModel
         val restartedSettingsManager = com.example.data.StudioSettingsManager(app, ReciterRepository(), QuranFontManager(app))
@@ -588,10 +619,11 @@ class ExampleRobolectricTest {
         assertEquals(0.68f, restoredState.phoneMedia.dimLevel, 0.01f)
         assertEquals(1.25f, restoredState.phoneMedia.scale, 0.01f)
 
-        // Verify customized signature & social media icons survived restart (NOT overwritten by default signature)
+        // Verify customized signature & social media icons + icon style survived restart
         assertEquals("my.custom.signature.2026", restoredState.watermark.signatureText)
         assertTrue(SocialPlatform.INSTAGRAM in restoredState.watermark.selectedSocialPlatforms)
         assertTrue(SocialPlatform.YOUTUBE in restoredState.watermark.selectedSocialPlatforms)
+        assertEquals(SocialIconStyle.CIRCULAR, restoredState.watermark.socialIconStyle)
         assertEquals(24f, restoredState.watermark.socialIconsSizeDp, 0.01f)
 
         // Verify aspect ratio & resolution survived restart
@@ -939,5 +971,251 @@ class ExampleRobolectricTest {
         // Restore default theme at end of test
         restartedVm.updateColorTheme(com.example.ui.theme.AppColorTheme.TASNEEM_ORANGE_SILVER)
         assertEquals(com.example.ui.theme.TasneemBrandOrange, com.example.ui.theme.TasneemOrange)
+    }
+
+    @Test
+    fun test15_videoImportUniqueness_emptyFileRejection_andRestartPersistence() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val curatedRepo = CuratedBackgroundMediaRepository(app)
+        val mediaImportManager = com.example.media.PhoneMediaImportManager(app)
+
+        // 1. Corrupt/empty file must be rejected gracefully with a clear error
+        val emptyFile = File(app.cacheDir, "empty_corrupt.mp4").apply { writeBytes(ByteArray(0)) }
+        val emptyResult = mediaImportManager.importMediaUri(
+            uri = android.net.Uri.fromFile(emptyFile),
+            expectedVideo = true,
+            previousSettings = PhoneMediaBackground()
+        )
+        assertTrue("Empty video file import must fail gracefully", emptyResult.isFailure)
+
+        // 2. Two valid MP4 clips imported via content:// URI get copied to distinct persistent files & metadata
+        val clip1 = File(app.cacheDir, "clip_1.mp4")
+        val clip2 = File(app.cacheDir, "clip_2.mp4")
+        curatedRepo.writeFallbackMultiFrameMp4Container(clip1, 720, 1280, 3000L, 30, "clip_one")
+        curatedRepo.writeFallbackMultiFrameMp4Container(clip2, 720, 1280, 5000L, 30, "clip_two")
+
+        val contentUri1 = android.net.Uri.parse("content://com.example.mock.provider/video/clip_1.mp4")
+        val contentUri2 = android.net.Uri.parse("content://com.example.mock.provider/video/clip_2.mp4")
+        val shadowCr = org.robolectric.Shadows.shadowOf(app.contentResolver)
+        shadowCr.registerInputStream(contentUri1, clip1.inputStream())
+        shadowCr.registerInputStream(contentUri2, clip2.inputStream())
+
+        val imported1 = mediaImportManager.importMediaUri(
+            uri = contentUri1,
+            expectedVideo = true,
+            previousSettings = PhoneMediaBackground()
+        ).getOrThrow()
+        assertTrue(imported1.isVideo)
+        assertTrue(imported1.durationMs >= 2000L)
+        assertTrue(imported1.uriString!!.startsWith("file://"))
+
+        delay(15)
+        val imported2 = mediaImportManager.importMediaUri(
+            uri = contentUri2,
+            expectedVideo = true,
+            previousSettings = imported1
+        ).getOrThrow()
+        assertTrue(imported2.isVideo)
+        assertNotEquals(imported1.uriString, imported2.uriString)
+        assertTrue(imported2.durationMs >= 4000L)
+    }
+
+    @Test
+    fun test16_30fpsVideoExportSmoothness_andMultiTimestampValidation() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val curatedRepo = CuratedBackgroundMediaRepository(app)
+        val mediaImportManager = com.example.media.PhoneMediaImportManager(app)
+        val frameRenderer = VideoFrameCanvasRenderer(app)
+        val mp4Engine = com.example.media.Mp4VideoRenderEngine(app, mediaImportManager, frameRenderer, curatedRepo)
+        val quranRepo = QuranDataRepository(app)
+
+        val verses = quranRepo.getSelectedVerses(112, 1, 2).getOrThrow()
+        val audioSegments = verses.mapIndexed { idx, v ->
+            val segFile = File(app.cacheDir, "smooth_ayah_${v.verseNumber}.mp3").apply { writeBytes(ByteArray(2048)) }
+            VerseAudioSegment(
+                surahNumber = 112,
+                verseNumber = v.verseNumber,
+                sourceUrl = "https://everyayah.com/data/Fares_Abbad_64kbps/11200${v.verseNumber}.mp3",
+                localFilePath = segFile.absolutePath,
+                durationMs = 2000L,
+                startOffsetMs = idx * 2000L,
+                endOffsetMs = (idx + 1) * 2000L
+            )
+        }
+
+        val videoItem = curatedRepo.allItems.first { it.isVideo }
+        val preparedVideoBg = curatedRepo.prepareAndCacheMediaItem(videoItem)
+
+        var completed: com.example.model.VideoExportState.Completed? = null
+        mp4Engine.renderCompleteMp4Video(
+            surahNameAr = "الإخلاص",
+            verses = verses,
+            audioSegments = audioSegments,
+            reciterNameAr = "فارس عباد",
+            mediaBackground = preparedVideoBg,
+            textStyleConfig = QuranTextStyleConfig(),
+            watermarkConfig = WatermarkConfig(
+                selectedSocialPlatforms = setOf(SocialPlatform.INSTAGRAM, SocialPlatform.YOUTUBE),
+                socialIconStyle = SocialIconStyle.MODERN
+            ),
+            resolution = VideoResolution.RES_720P,
+            aspectRatio = VideoAspectRatio.PORTRAIT_9_16
+        ).collect { state ->
+            if (state is com.example.model.VideoExportState.Completed) {
+                completed = state
+            }
+        }
+
+        assertNotNull("30fps MP4 export must complete successfully", completed)
+        val report = completed!!.validationReport
+        assertTrue(report.isSuccess)
+        assertTrue(report.mp4ContainerValid)
+        assertTrue(report.hasVideoStream)
+        assertTrue(report.hasAudioStream)
+        assertTrue(report.completeAudioPresent)
+        assertTrue("30fps 4s export must produce >= 30 frames (got ${report.videoFrameCount})", report.videoFrameCount >= 30)
+        assertTrue(report.hasChangingVideoFrames)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w412dp-h915dp")
+    fun test17_allStudioSectionsCollapsedOnStartup_andClickToExpand() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.example.viewmodel.TasneemViewModel(app)
+
+        composeTestRule.setContent {
+            com.example.ui.theme.TasneemTheme {
+                com.example.ui.screens.TasneemStudioScreen(
+                    uiState = vm.uiState.value,
+                    viewModel = vm
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Persistent Live Preview & collapsed group headers exist
+        composeTestRule.onNodeWithTag("persistent_live_preview_panel").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("collapsible_group_reciter").assertIsDisplayed()
+
+        // Child content inside groups 1, 2, 9, 11, 12 MUST NOT exist while all sections start collapsed
+        composeTestRule.onNodeWithTag("open_reciter_selector_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_surah_selector_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("choose_video_from_phone_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("social_icon_style_outline").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("export_complete_mp4_button").assertDoesNotExist()
+
+        // Scroll inside the LazyColumn to confirm subsequent collapsed groups also start collapsed
+        composeTestRule.onNodeWithTag("studio_settings_lazy_column")
+            .performScrollToNode(hasTestTag("collapsible_group_surah_verses"))
+        composeTestRule.onNodeWithTag("collapsible_group_surah_verses").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_surah_selector_button").assertDoesNotExist()
+
+        // Scroll back to group 1 ("القارئ والتلاوة"), tap header, and verify it expands smoothly
+        composeTestRule.onNodeWithTag("studio_settings_lazy_column")
+            .performScrollToNode(hasTestTag("collapsible_group_reciter"))
+        composeTestRule.onNodeWithTag("collapsible_group_reciter").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("studio_settings_lazy_column")
+            .performScrollToNode(hasTestTag("open_reciter_selector_button"))
+        composeTestRule.onNodeWithTag("open_reciter_selector_button").assertIsDisplayed()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun test18_socialMediaIconStyles_distinctVisualRendering_livePreview_andIndividualReset() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val renderer = VideoFrameCanvasRenderer(app)
+        val verse = QuranVerse(112, 1, "قُلْ هُوَ ٱللَّهُ أَحَدٌ")
+
+        // 1. Render all 6 SocialIconStyles with all 4 platforms and assert distinct bitmap hashes + #E8872F orange pixels
+        val stylePixelSignatures = mutableSetOf<Int>()
+        SocialIconStyle.entries.forEach { style ->
+            val bmp = Bitmap.createBitmap(540, 960, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val wm = WatermarkConfig(
+                enabled = true,
+                signatureText = "تسنيم",
+                selectedSocialPlatforms = SocialPlatform.entries.toSet(),
+                socialIconStyle = style,
+                socialIconsSizeDp = 24f,
+                opacity = 1.0f
+            )
+            val hitBoxes = renderer.renderFrame(
+                canvas = canvas,
+                frameWidth = 540,
+                frameHeight = 960,
+                backgroundBitmap = null,
+                mediaConfig = PhoneMediaBackground(),
+                surahNameAr = "الإخلاص",
+                activeVerse = verse,
+                reciterNameAr = "فارس عباد",
+                textConfig = QuranTextStyleConfig(),
+                watermarkConfig = wm
+            )
+            assertFalse(hitBoxes.signatureBounds.isEmpty)
+
+            // Sample pixels inside the social icons row region below the signature pill
+            val topY = hitBoxes.signatureBounds.top.toInt().coerceIn(0, 959)
+            val bottomY = hitBoxes.signatureBounds.bottom.toInt().coerceIn(topY + 1, 960)
+            val leftX = hitBoxes.signatureBounds.left.toInt().coerceIn(0, 539)
+            val rightX = hitBoxes.signatureBounds.right.toInt().coerceIn(leftX + 1, 540)
+
+            var hash = 17
+            var orangePixelCount = 0
+            for (y in ((topY + bottomY) / 2)..bottomY - 1) {
+                for (x in leftX until rightX) {
+                    val px = bmp.getPixel(x, y)
+                    hash = 31 * hash + px
+                    if (Color.red(px) > 190 && Color.green(px) in 95..165 && Color.blue(px) < 90) {
+                        orangePixelCount++
+                    }
+                }
+            }
+            assertTrue("Style ${style.id} must render orange (#E8872F) social icons", orangePixelCount > 10)
+            assertTrue("Style ${style.id} must produce visually distinct pixels from other styles", stylePixelSignatures.add(hash))
+            bmp.recycle()
+        }
+        assertEquals(6, stylePixelSignatures.size)
+
+        // 2. Verify ViewModel switching + individual reset restores OUTLINE
+        val vm = com.example.viewmodel.TasneemViewModel(app)
+        vm.toggleSocialPlatform(SocialPlatform.FACEBOOK)
+        vm.updateSocialIconStyle(SocialIconStyle.SOLID)
+        assertEquals(SocialIconStyle.SOLID, vm.uiState.value.watermark.socialIconStyle)
+        vm.resetSocialIconStyle()
+        assertEquals(SocialIconStyle.OUTLINE, vm.uiState.value.watermark.socialIconStyle)
+
+        // 3. Verify Compose SocialMediaIconsCollapsibleGroup renders all 6 live style cards & individual reset works
+        composeTestRule.setContent {
+            val state by vm.uiState.collectAsState()
+            com.example.ui.theme.TasneemTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    com.example.ui.components.SocialMediaIconsCollapsibleGroup(
+                        expanded = true,
+                        onToggleExpanded = {},
+                        watermark = state.watermark,
+                        onTogglePlatform = vm::toggleSocialPlatform,
+                        onSelectSocialIconStyle = vm::updateSocialIconStyle,
+                        onResetSocialIconStyle = vm::resetSocialIconStyle,
+                        onUpdateIconsSizeDp = vm::updateSocialIconsSizeDp,
+                        onResetIconsSizeDp = vm::resetSocialIconsSizeDp,
+                        onUpdateIconsOffsetY = vm::updateSocialIconsOffsetY,
+                        onResetSocialIcons = vm::resetSocialIconsSettings
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        SocialIconStyle.entries.forEach { style ->
+            composeTestRule.onNodeWithTag("social_icon_style_${style.id}").performScrollTo().assertIsDisplayed()
+        }
+        composeTestRule.onNodeWithTag("social_icon_style_modern").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(SocialIconStyle.MODERN, vm.uiState.value.watermark.socialIconStyle)
+
+        composeTestRule.onNodeWithTag("reset_social_icon_style_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(SocialIconStyle.OUTLINE, vm.uiState.value.watermark.socialIconStyle)
     }
 }

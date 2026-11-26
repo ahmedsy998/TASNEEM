@@ -719,6 +719,52 @@ enum class SocialPlatform(
     YOUTUBE("youtube", "يوتيوب")
 }
 
+/**
+ * Customizable Social Media Icon Styles inside the Social Media Icons section.
+ */
+enum class SocialIconStyle(
+    val id: String,
+    val labelAr: String,
+    val descriptionAr: String
+) {
+    OUTLINE(
+        id = "outline",
+        labelAr = "مفرّغ (الأصلي)",
+        descriptionAr = "خطوط برتقالية أنيقة واضحة"
+    ),
+    SOLID(
+        id = "solid",
+        labelAr = "ممتلئ",
+        descriptionAr = "أيقونات صلبة بارزة باللون البرتقالي"
+    ),
+    ROUNDED(
+        id = "rounded",
+        labelAr = "إطار مستدير",
+        descriptionAr = "مربع مستدير الزوايا بتفاصيل واضحة"
+    ),
+    CIRCULAR(
+        id = "circular",
+        labelAr = "دائري",
+        descriptionAr = "شعارات داخل دوائر متكاملة"
+    ),
+    MINIMAL(
+        id = "minimal",
+        labelAr = "بسيط",
+        descriptionAr = "رموز خفيفة مجردة بدون إطار"
+    ),
+    MODERN(
+        id = "modern",
+        labelAr = "عصري",
+        descriptionAr = "تصميم حديث بإطار مزدوج أنيق"
+    );
+
+    companion object {
+        fun fromIdOrDefault(id: String?): SocialIconStyle {
+            return entries.find { it.id == id } ?: OUTLINE
+        }
+    }
+}
+
 enum class WatermarkPresetPosition(
     val id: String,
     val labelAr: String,
@@ -747,6 +793,7 @@ data class WatermarkConfig(
     val subtleShadow: Boolean = true,
     val elegantGlow: Boolean = true,
     val selectedSocialPlatforms: Set<SocialPlatform> = emptySet(),
+    val socialIconStyle: SocialIconStyle = SocialIconStyle.OUTLINE,
     val socialIconsSizeDp: Float = 18f,
     val socialIconsOffsetY: Float = 0f // Relative vertical adjustment under signature
 )

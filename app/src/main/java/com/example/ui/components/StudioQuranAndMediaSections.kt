@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MenuBook
@@ -119,6 +121,7 @@ fun CollapsibleStudioGroupCard(
     val colors = LocalTasneemColors.current
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180),
         label = "arrow_rotation"
     )
 
@@ -208,8 +211,8 @@ fun CollapsibleStudioGroupCard(
 
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                enter = expandVertically(animationSpec = tween(180)) + fadeIn(animationSpec = tween(160)),
+                exit = shrinkVertically(animationSpec = tween(160)) + fadeOut(animationSpec = tween(140))
             ) {
                 Column(
                     modifier = Modifier
@@ -1251,10 +1254,12 @@ fun BackgroundMediaLibraryCollapsibleGroup(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     phoneMedia: PhoneMediaBackground,
+    isImportingMedia: Boolean = false,
     mediaImportMessageAr: String?,
     onOpenCuratedLibrary: () -> Unit,
     onChooseImageFromPhone: () -> Unit,
     onChooseVideoFromPhone: () -> Unit,
+    onChooseVideoFromSaf: () -> Unit = {},
     onUpdateCropMode: (MediaCropMode) -> Unit,
     onUpdateScale: (Float) -> Unit,
     onResetScale: () -> Unit,
@@ -1379,6 +1384,59 @@ fun BackgroundMediaLibraryCollapsibleGroup(
                         text = "اختيار فيديو من الهاتف",
                         style = MaterialTheme.typography.labelLarge,
                         textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        // Secondary SAF Video Picker for MP4/MKV/MOV/WEBM files in Documents / Downloads / Storage Access Framework
+        OutlinedButton(
+            onClick = onChooseVideoFromSaf,
+            border = BorderStroke(1.dp, TasneemOrange.copy(alpha = 0.7f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("choose_video_saf_from_phone_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.FolderOpen,
+                contentDescription = null,
+                tint = TasneemOrange,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "اختيار ملف فيديو من مدير الملفات (SAF)",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textPrimary
+            )
+        }
+
+        if (isImportingMedia) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.elevatedSurface,
+                border = BorderStroke(1.dp, TasneemOrange.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("media_import_loading_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "جاري استيراد وتجهيز الفيديو من الهاتف...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TasneemOrange
+                    )
+                    LinearProgressIndicator(
+                        color = TasneemOrange,
+                        trackColor = colors.cardBackground,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
                     )
                 }
             }

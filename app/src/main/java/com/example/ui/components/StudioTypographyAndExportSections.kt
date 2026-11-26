@@ -83,6 +83,7 @@ import com.example.model.DEFAULT_PERSONAL_SIGNATURE
 import com.example.model.FontQuranCompatibilityLevel
 import com.example.model.QuranTextAlignment
 import com.example.model.QuranTextStyleConfig
+import com.example.model.SocialIconStyle
 import com.example.model.SocialPlatform
 import com.example.model.SurahInfo
 import com.example.model.TextColorOption
@@ -1576,14 +1577,17 @@ fun PersonalSignatureCollapsibleGroup(
 /**
  * Group 11: Social Media Icons ("أيقونات التواصل الاجتماعي") - Requirement 10.
  * Displays real recognizable vector icons in Tasneem Orange (#E8872F) centered below the signature
- * without platform names or usernames in the video.
+ * without platform names or usernames in the video, with 6 selectable Icon Styles and live previews.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SocialMediaIconsCollapsibleGroup(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     watermark: WatermarkConfig,
     onTogglePlatform: (SocialPlatform) -> Unit,
+    onSelectSocialIconStyle: (SocialIconStyle) -> Unit = {},
+    onResetSocialIconStyle: () -> Unit = {},
     onUpdateIconsSizeDp: (Float) -> Unit,
     onResetIconsSizeDp: () -> Unit,
     onUpdateIconsOffsetY: (Float) -> Unit,
@@ -1595,8 +1599,9 @@ fun SocialMediaIconsCollapsibleGroup(
     CollapsibleStudioGroupCard(
         groupNumberAr = "١١",
         titleAr = "أيقونات التواصل الاجتماعي",
-        subtitleAr = if (watermark.selectedSocialPlatforms.isEmpty()) "اختياري: إظهار أيقونات المنصات أسفل التوقيع"
-        else "مفعّل: ${watermark.selectedSocialPlatforms.size} أيقونات باللون البرتقالي أسفل التوقيع",
+        subtitleAr = if (watermark.selectedSocialPlatforms.isEmpty())
+            "النمط: ${watermark.socialIconStyle.labelAr} · إظهار الأيقونات أسفل التوقيع"
+        else "مفعّل: ${watermark.selectedSocialPlatforms.size} أيقونات (${watermark.socialIconStyle.labelAr})",
         expanded = expanded,
         onToggleExpanded = onToggleExpanded,
         onResetGroup = onResetSocialIcons,
@@ -1647,12 +1652,89 @@ fun SocialMediaIconsCollapsibleGroup(
                     ) {
                         SocialPlatformVectorPreviewIcon(
                             platform = platform,
-                            modifier = Modifier.size(28.dp)
+                            style = watermark.socialIconStyle,
+                            modifier = Modifier.size(30.dp)
                         )
                         Text(
                             text = platform.labelAr,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isSelected) TasneemOrange else colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+
+        // Social Media Icon Style Selector ("نمط الأيقونات") with Live Visual Previews
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "نمط الأيقونات",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "معاينة حية لشكل الأيقونات في المعاينة والتصدير (${watermark.socialIconStyle.labelAr})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            SettingResetIconButton(
+                contentDescription = "إعادة ضبط نمط الأيقونات إلى الافتراضي",
+                onReset = onResetSocialIconStyle,
+                testTag = "reset_social_icon_style_button"
+            )
+        }
+
+        FlowRow(
+            maxItemsInEachRow = 3,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            SocialIconStyle.entries.forEach { style ->
+                val isStyleSelected = watermark.socialIconStyle == style
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isStyleSelected) TasneemOrange.copy(alpha = 0.18f) else colors.elevatedSurface,
+                    border = BorderStroke(
+                        width = if (isStyleSelected) 2.dp else 1.dp,
+                        color = if (isStyleSelected) TasneemOrange else colors.borderSubtle
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectSocialIconStyle(style) }
+                        .testTag("social_icon_style_${style.id}")
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SocialPlatform.entries.forEach { platform ->
+                                SocialPlatformVectorPreviewIcon(
+                                    platform = platform,
+                                    style = style,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = style.labelAr,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isStyleSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isStyleSelected) TasneemOrange else colors.textPrimary,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -1685,6 +1767,7 @@ fun SocialMediaIconsCollapsibleGroup(
 @Composable
 private fun SocialPlatformVectorPreviewIcon(
     platform: SocialPlatform,
+    style: SocialIconStyle = SocialIconStyle.OUTLINE,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
@@ -1693,87 +1776,198 @@ private fun SocialPlatformVectorPreviewIcon(
         val cx = w / 2f
         val cy = h / 2f
         val r = minOf(w, h) / 2f
-        val stroke = Stroke(width = r * 0.18f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val cutoutColor = Color(0xFF181C21)
+        val baseStrokeWidth = (r * 0.18f).coerceAtLeast(1.4f)
+
+        var glyphColor = TasneemOrange
+        var glyphStrokeWidth = baseStrokeWidth
+
+        when (style) {
+            SocialIconStyle.OUTLINE -> {
+                drawCircle(
+                    color = cutoutColor.copy(alpha = 0.45f),
+                    radius = r * 1.04f,
+                    center = Offset(cx, cy)
+                )
+            }
+            SocialIconStyle.SOLID -> {
+                drawRoundRect(
+                    color = TasneemOrange,
+                    topLeft = Offset(cx - r * 0.92f, cy - r * 0.92f),
+                    size = Size(r * 1.84f, r * 1.84f),
+                    cornerRadius = CornerRadius(r * 0.36f, r * 0.36f)
+                )
+                glyphColor = cutoutColor
+                glyphStrokeWidth = (r * 0.21f).coerceAtLeast(1.6f)
+            }
+            SocialIconStyle.ROUNDED -> {
+                val frameStroke = Stroke(width = (r * 0.19f).coerceAtLeast(1.5f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawRoundRect(
+                    color = cutoutColor.copy(alpha = 0.56f),
+                    topLeft = Offset(cx - r * 0.96f, cy - r * 0.96f),
+                    size = Size(r * 1.92f, r * 1.92f),
+                    cornerRadius = CornerRadius(r * 0.52f, r * 0.52f)
+                )
+                drawRoundRect(
+                    color = TasneemOrange,
+                    topLeft = Offset(cx - r * 0.96f, cy - r * 0.96f),
+                    size = Size(r * 1.92f, r * 1.92f),
+                    cornerRadius = CornerRadius(r * 0.52f, r * 0.52f),
+                    style = frameStroke
+                )
+            }
+            SocialIconStyle.CIRCULAR -> {
+                drawCircle(
+                    color = TasneemOrange,
+                    radius = r * 0.96f,
+                    center = Offset(cx, cy)
+                )
+                glyphColor = cutoutColor
+                glyphStrokeWidth = (r * 0.20f).coerceAtLeast(1.5f)
+            }
+            SocialIconStyle.MINIMAL -> {
+                drawCircle(
+                    color = cutoutColor.copy(alpha = 0.25f),
+                    radius = r * 1.0f,
+                    center = Offset(cx, cy)
+                )
+                glyphStrokeWidth = (r * 0.20f).coerceAtLeast(1.5f)
+            }
+            SocialIconStyle.MODERN -> {
+                drawRoundRect(
+                    color = cutoutColor.copy(alpha = 0.52f),
+                    topLeft = Offset(cx - r * 0.96f, cy - r * 0.96f),
+                    size = Size(r * 1.92f, r * 1.92f),
+                    cornerRadius = CornerRadius(r * 0.34f, r * 0.34f)
+                )
+                drawRoundRect(
+                    color = TasneemOrange.copy(alpha = 0.72f),
+                    topLeft = Offset(cx - r * 0.96f, cy - r * 0.96f),
+                    size = Size(r * 1.92f, r * 1.92f),
+                    cornerRadius = CornerRadius(r * 0.34f, r * 0.34f),
+                    style = Stroke(width = (r * 0.13f).coerceAtLeast(1.1f))
+                )
+                drawRoundRect(
+                    color = TasneemOrange.copy(alpha = 0.22f),
+                    topLeft = Offset(cx - r * 0.72f, cy - r * 0.72f),
+                    size = Size(r * 1.44f, r * 1.44f),
+                    cornerRadius = CornerRadius(r * 0.26f, r * 0.26f)
+                )
+            }
+        }
+
+        val stroke = Stroke(width = glyphStrokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val hasOuterPlatformFrame = style == SocialIconStyle.OUTLINE || style == SocialIconStyle.ROUNDED
+        val glyphScale = when (style) {
+            SocialIconStyle.SOLID, SocialIconStyle.CIRCULAR -> 0.88f
+            SocialIconStyle.MINIMAL -> 1.08f
+            else -> 0.96f
+        }
+        val gr = r * glyphScale
 
         when (platform) {
             SocialPlatform.FACEBOOK -> {
-                drawRoundRect(
-                    color = TasneemOrange,
-                    topLeft = Offset(cx - r * 0.78f, cy - r * 0.78f),
-                    size = Size(r * 1.56f, r * 1.56f),
-                    cornerRadius = CornerRadius(r * 0.36f, r * 0.36f),
-                    style = stroke
-                )
-                val fPath = Path().apply {
-                    moveTo(cx + r * 0.22f, cy - r * 0.45f)
-                    lineTo(cx + r * 0.04f, cy - r * 0.45f)
-                    cubicTo(cx - r * 0.12f, cy - r * 0.45f, cx - r * 0.14f, cy - r * 0.28f, cx - r * 0.14f, cy - r * 0.10f)
-                    lineTo(cx - r * 0.14f, cy + r * 0.52f)
-                    moveTo(cx - r * 0.32f, cy - r * 0.04f)
-                    lineTo(cx + r * 0.20f, cy - r * 0.04f)
+                if (style == SocialIconStyle.OUTLINE) {
+                    drawRoundRect(
+                        color = glyphColor,
+                        topLeft = Offset(cx - gr * 0.78f, cy - gr * 0.78f),
+                        size = Size(gr * 1.56f, gr * 1.56f),
+                        cornerRadius = CornerRadius(gr * 0.36f, gr * 0.36f),
+                        style = stroke
+                    )
+                } else if (style == SocialIconStyle.MODERN) {
+                    drawRoundRect(
+                        color = glyphColor,
+                        topLeft = Offset(cx - gr * 0.68f, cy - gr * 0.68f),
+                        size = Size(gr * 1.36f, gr * 1.36f),
+                        cornerRadius = CornerRadius(gr * 0.28f, gr * 0.28f),
+                        style = stroke
+                    )
                 }
-                drawPath(fPath, color = TasneemOrange, style = stroke)
+                val fPath = Path().apply {
+                    moveTo(cx + gr * 0.22f, cy - gr * 0.45f)
+                    lineTo(cx + gr * 0.04f, cy - gr * 0.45f)
+                    cubicTo(cx - gr * 0.12f, cy - gr * 0.45f, cx - gr * 0.14f, cy - gr * 0.28f, cx - gr * 0.14f, cy - gr * 0.10f)
+                    lineTo(cx - gr * 0.14f, cy + gr * 0.52f)
+                    moveTo(cx - gr * 0.32f, cy - gr * 0.04f)
+                    lineTo(cx + gr * 0.20f, cy - gr * 0.04f)
+                }
+                drawPath(fPath, color = glyphColor, style = stroke)
             }
 
             SocialPlatform.INSTAGRAM -> {
-                drawRoundRect(
-                    color = TasneemOrange,
-                    topLeft = Offset(cx - r * 0.78f, cy - r * 0.78f),
-                    size = Size(r * 1.56f, r * 1.56f),
-                    cornerRadius = CornerRadius(r * 0.42f, r * 0.42f),
-                    style = stroke
-                )
+                if (style != SocialIconStyle.ROUNDED) {
+                    val boxScale = if (style == SocialIconStyle.MINIMAL) 0.72f else 0.66f
+                    drawRoundRect(
+                        color = glyphColor,
+                        topLeft = Offset(cx - gr * boxScale, cy - gr * boxScale),
+                        size = Size(gr * boxScale * 2f, gr * boxScale * 2f),
+                        cornerRadius = CornerRadius(gr * 0.38f, gr * 0.38f),
+                        style = stroke
+                    )
+                }
                 drawCircle(
-                    color = TasneemOrange,
-                    radius = r * 0.36f,
+                    color = glyphColor,
+                    radius = gr * 0.33f,
                     center = Offset(cx, cy),
                     style = stroke
                 )
                 drawCircle(
-                    color = TasneemOrange,
-                    radius = r * 0.10f,
-                    center = Offset(cx + r * 0.42f, cy - r * 0.42f)
+                    color = glyphColor,
+                    radius = gr * 0.095f,
+                    center = Offset(cx + gr * 0.38f, cy - gr * 0.38f)
                 )
             }
 
             SocialPlatform.TIKTOK -> {
                 val notePath = Path().apply {
-                    moveTo(cx + r * 0.12f, cy - r * 0.56f)
-                    lineTo(cx + r * 0.12f, cy + r * 0.22f)
-                    moveTo(cx + r * 0.12f, cy - r * 0.56f)
+                    moveTo(cx + gr * 0.12f, cy - gr * 0.56f)
+                    lineTo(cx + gr * 0.12f, cy + gr * 0.22f)
+                    moveTo(cx + gr * 0.12f, cy - gr * 0.56f)
                     cubicTo(
-                        cx + r * 0.18f, cy - r * 0.30f,
-                        cx + r * 0.38f, cy - r * 0.18f,
-                        cx + r * 0.54f, cy - r * 0.16f
+                        cx + gr * 0.18f, cy - gr * 0.30f,
+                        cx + gr * 0.38f, cy - gr * 0.18f,
+                        cx + gr * 0.54f, cy - gr * 0.16f
                     )
                 }
-                drawPath(notePath, color = TasneemOrange, style = stroke)
+                drawPath(notePath, color = glyphColor, style = stroke)
                 drawArc(
-                    color = TasneemOrange,
+                    color = glyphColor,
                     startAngle = 35f,
                     sweepAngle = 295f,
                     useCenter = false,
-                    topLeft = Offset(cx - r * 0.46f, cy - r * 0.04f),
-                    size = Size(r * 0.58f, r * 0.58f),
+                    topLeft = Offset(cx - gr * 0.46f, cy - gr * 0.04f),
+                    size = Size(gr * 0.58f, gr * 0.58f),
                     style = stroke
                 )
             }
 
             SocialPlatform.YOUTUBE -> {
-                drawRoundRect(
-                    color = TasneemOrange,
-                    topLeft = Offset(cx - r * 0.85f, cy - r * 0.60f),
-                    size = Size(r * 1.70f, r * 1.20f),
-                    cornerRadius = CornerRadius(r * 0.32f, r * 0.32f),
-                    style = stroke
-                )
+                if (hasOuterPlatformFrame || style == SocialIconStyle.MINIMAL) {
+                    drawRoundRect(
+                        color = glyphColor,
+                        topLeft = Offset(cx - gr * 0.85f, cy - gr * 0.60f),
+                        size = Size(gr * 1.70f, gr * 1.20f),
+                        cornerRadius = CornerRadius(gr * 0.32f, gr * 0.32f),
+                        style = stroke
+                    )
+                } else if (style == SocialIconStyle.MODERN) {
+                    drawRoundRect(
+                        color = glyphColor,
+                        topLeft = Offset(cx - gr * 0.72f, cy - gr * 0.52f),
+                        size = Size(gr * 1.44f, gr * 1.04f),
+                        cornerRadius = CornerRadius(gr * 0.26f, gr * 0.26f),
+                        style = stroke
+                    )
+                }
+                val triScale = if (style == SocialIconStyle.SOLID || style == SocialIconStyle.CIRCULAR) 1.35f else 1.0f
                 val playPath = Path().apply {
-                    moveTo(cx - r * 0.20f, cy - r * 0.28f)
-                    lineTo(cx + r * 0.32f, cy)
-                    lineTo(cx - r * 0.20f, cy + r * 0.28f)
+                    moveTo(cx - gr * 0.20f * triScale, cy - gr * 0.28f * triScale)
+                    lineTo(cx + gr * 0.34f * triScale, cy)
+                    lineTo(cx - gr * 0.20f * triScale, cy + gr * 0.28f * triScale)
                     close()
                 }
-                drawPath(playPath, color = TasneemOrange)
+                drawPath(playPath, color = glyphColor)
             }
         }
     }

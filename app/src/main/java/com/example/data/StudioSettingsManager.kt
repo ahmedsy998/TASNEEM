@@ -14,6 +14,7 @@ import com.example.model.PhoneMediaBackground
 import com.example.model.QuranTextAlignment
 import com.example.model.QuranTextStyleConfig
 import com.example.model.RecitationHeaderConfig
+import com.example.model.SocialIconStyle
 import com.example.model.SocialPlatform
 import com.example.model.SurahInfo
 import com.example.model.TextColorOption
@@ -76,30 +77,37 @@ class StudioSettingsManager(
         ds[DATASTORE_JSON_KEY]
     }
 
+    private val fileWriteLock = Any()
+
     /**
-     * Saves all customizable settings from [state] immediately and atomically.
+     * Saves all customizable settings from [state] without blocking the main UI thread.
      */
     fun saveStudioSettings(state: StudioUiState) {
         val jsonString = serializeStateToJson(state).toString()
 
-        // 1. Synchronous SharedPreferences commit for immediate consistency across restarts
-        prefs.edit().putString(KEY_SETTINGS_JSON, jsonString).commit()
+        // 1. Update in-memory SharedPreferences immediately and flush asynchronously
+        prefs.edit().putString(KEY_SETTINGS_JSON, jsonString).apply()
 
-        // 2. Synchronous atomic file backup in internal app storage
-        try {
-            settingsFile.writeText(jsonString, Charsets.UTF_8)
-        } catch (_: Exception) {
-        }
-
-        // 3. Sync font preference with QuranFontManager
+        // 2. Sync font preference with QuranFontManager
         quranFontManager.saveSelectedFontPreference(
             selectedFontId = state.textStyle.selectedFontId,
             enableFallback = state.textStyle.enableQuranicFontFallback,
             fallbackFont = state.textStyle.fallbackFont
         )
 
-        // 4. Persist to Jetpack DataStore<Preferences>
+        // 3. Persist file backup & Jetpack DataStore<Preferences> off the main thread
         ioScope.launch {
+            synchronized(fileWriteLock) {
+                try {
+                    val tempFile = File(appContext.filesDir, "$SETTINGS_FILE_NAME.tmp")
+                    tempFile.writeText(jsonString, Charsets.UTF_8)
+                    if (!tempFile.renameTo(settingsFile)) {
+                        settingsFile.writeText(jsonString, Charsets.UTF_8)
+                        tempFile.delete()
+                    }
+                } catch (_: Exception) {
+                }
+            }
             try {
                 appContext.studioSettingsDataStore.edit { ds ->
                     ds[DATASTORE_JSON_KEY] = jsonString
@@ -281,6 +289,7 @@ class StudioSettingsManager(
                         wm.selectedSocialPlatforms.forEach { put(it.id) }
                     }
                 )
+                put("socialIconStyleId", wm.socialIconStyle.id)
                 put("socialIconsSizeDp", wm.socialIconsSizeDp.toDouble())
                 put("socialIconsOffsetY", wm.socialIconsOffsetY.toDouble())
             }
@@ -473,6 +482,10 @@ class StudioSettingsManager(
                 }
             }
 
+            val socialStyle = SocialIconStyle.fromIdOrDefault(
+                wmObj.optString("socialIconStyleId", defaultState.watermark.socialIconStyle.id)
+            )
+
             WatermarkConfig(
                 enabled = wmObj.optBoolean("enabled", defaultState.watermark.enabled),
                 signatureText = sigText,
@@ -488,6 +501,7 @@ class StudioSettingsManager(
                 subtleShadow = wmObj.optBoolean("subtleShadow", defaultState.watermark.subtleShadow),
                 elegantGlow = wmObj.optBoolean("elegantGlow", defaultState.watermark.elegantGlow),
                 selectedSocialPlatforms = platformsSet,
+                socialIconStyle = socialStyle,
                 socialIconsSizeDp = wmObj.optDouble("socialIconsSizeDp", defaultState.watermark.socialIconsSizeDp.toDouble()).toFloat().coerceIn(12f, 34f),
                 socialIconsOffsetY = wmObj.optDouble("socialIconsOffsetY", defaultState.watermark.socialIconsOffsetY.toDouble()).toFloat().coerceIn(-0.5f, 0.5f)
             )

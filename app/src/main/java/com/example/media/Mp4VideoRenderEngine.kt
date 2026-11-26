@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.PorterDuff
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -369,8 +371,8 @@ class Mp4VideoRenderEngine(
 
             val bgVideoDurationMs = resolveBackgroundVideoDurationMs(mediaBackground, videoBgRetriever)
 
-            // Prepare Video Encoder (H.264 / AVC in MP4)
-            val fps = 15
+            // Prepare Video Encoder (H.264 / AVC in MP4 at smooth 30 fps)
+            val fps = 30
             val frameIntervalUs = 1_000_000L / fps
             val totalDurationUs = totalAudioDurationMs * 1000L
             val totalFrames = ((totalDurationUs / frameIntervalUs).toInt()).coerceAtLeast(fps)
@@ -386,6 +388,9 @@ class Mp4VideoRenderEngine(
 
             var videoEncoder: MediaCodec? = null
             var inputSurface: android.view.Surface? = null
+            var eglCompositor: EglVideoCompositor? = null
+            var sequentialDecoder: SequentialVideoFrameDecoder? = null
+            var overlayBitmap: Bitmap? = null
             var muxer: MediaMuxer? = null
             var muxerStarted = false
 
@@ -405,6 +410,47 @@ class Mp4VideoRenderEngine(
                 inputSurface = videoEncoder.createInputSurface()
                 videoEncoder.start()
 
+                // Attach GPU EGL14 compositor for zero-copy OES video frames, exact monotonic PTS
+                // (eglPresentationTimeANDROID), and single-bitmap overlay reuse.
+                eglCompositor = try {
+                    EglVideoCompositor(
+                        encoderInputSurface = inputSurface,
+                        outputWidth = width,
+                        outputHeight = height,
+                        isVideoBackground = mediaBackground.isVideo,
+                        staticBackgroundBitmap = staticBgBitmap
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+
+                var sequentialDecoderReady = false
+                if (mediaBackground.isVideo && bgUri != null && eglCompositor?.decoderSurface != null) {
+                    val dec = SequentialVideoFrameDecoder(
+                        context = context,
+                        uri = bgUri,
+                        outputSurface = eglCompositor.decoderSurface!!,
+                        compositor = eglCompositor
+                    )
+                    if (dec.prepare()) {
+                        sequentialDecoder = dec
+                        sequentialDecoderReady = true
+                    } else {
+                        dec.release()
+                    }
+                }
+
+                val effectiveBgDurationMs = if (sequentialDecoderReady && (sequentialDecoder?.durationMs ?: 0L) > 0L) {
+                    sequentialDecoder!!.durationMs
+                } else {
+                    bgVideoDurationMs
+                }
+
+                if (eglCompositor != null) {
+                    overlayBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                }
+                val overlayCanvas = overlayBitmap?.let { Canvas(it) }
+
                 muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 var muxerVideoTrackIndex = -1
                 var muxerAudioTrackIndex = -1
@@ -416,7 +462,7 @@ class Mp4VideoRenderEngine(
                 for (frameIdx in 0..totalFrames) {
                     currentCoroutineContext().ensureActive()
 
-                    val presentationTimeUs = (frameIdx * frameIntervalUs).coerceAtMost(totalDurationUs)
+                    val presentationTimeUs = minOf(frameIdx * frameIntervalUs, totalDurationUs)
                     val currentMs = presentationTimeUs / 1000L
 
                     // Determine active Quranic verse & segment for currentMs
@@ -448,26 +494,42 @@ class Mp4VideoRenderEngine(
                         )
                     }
 
-                    // Decode moving video frame at every frame timestamp (using OPTION_CLOSEST, never static keyframe 0!)
-                    val frameBgBitmap: Bitmap? = extractBackgroundBitmapAtTimeMs(
-                        mediaBackground = mediaBackground,
-                        currentRecitationTimeMs = currentMs,
-                        totalRecitationDurationMs = totalAudioDurationMs,
-                        targetWidth = width,
-                        targetHeight = height,
-                        staticImageBitmap = staticBgBitmap,
-                        videoRetriever = videoBgRetriever,
-                        resolvedVideoDurationMs = bgVideoDurationMs
-                    )
+                    if (eglCompositor != null && overlayBitmap != null && overlayCanvas != null) {
+                        // Fast GPU Compositor Path:
+                        // 1. Decode next video frame monotonically via Hardware SurfaceTexture (if video background)
+                        var hasVideoTex = false
+                        var fallbackBgBitmap: Bitmap? = null
+                        if (mediaBackground.isVideo) {
+                            val effectiveVideoMs = computeEffectiveBackgroundVideoTimeMs(
+                                currentRecitationTimeMs = currentMs,
+                                backgroundVideoDurationMs = effectiveBgDurationMs,
+                                totalRecitationDurationMs = totalAudioDurationMs,
+                                loopVideo = mediaBackground.loopVideoInExport
+                            )
+                            if (sequentialDecoderReady && sequentialDecoder != null) {
+                                hasVideoTex = sequentialDecoder.decodeFrameAtUs(effectiveVideoMs * 1000L)
+                            }
+                            if (!hasVideoTex) {
+                                fallbackBgBitmap = extractBackgroundBitmapAtTimeMs(
+                                    mediaBackground = mediaBackground,
+                                    currentRecitationTimeMs = currentMs,
+                                    totalRecitationDurationMs = totalAudioDurationMs,
+                                    targetWidth = width,
+                                    targetHeight = height,
+                                    staticImageBitmap = staticBgBitmap,
+                                    videoRetriever = videoBgRetriever,
+                                    resolvedVideoDurationMs = effectiveBgDurationMs
+                                )
+                            }
+                        }
 
-                    // Draw frame onto Encoder Surface
-                    val canvas = inputSurface.lockCanvas(null)
-                    try {
+                        // 2. Render only transparent Quranic overlay onto reusable bitmap (zero bitmap allocs)
+                        overlayCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                         frameRenderer.renderFrame(
-                            canvas = canvas,
+                            canvas = overlayCanvas,
                             frameWidth = width,
                             frameHeight = height,
-                            backgroundBitmap = frameBgBitmap,
+                            backgroundBitmap = null,
                             mediaConfig = mediaBackground,
                             surahNameAr = surahNameAr,
                             activeVerse = activeVerse,
@@ -477,35 +539,81 @@ class Mp4VideoRenderEngine(
                             textConfig = textStyleConfig,
                             headerConfig = headerConfig,
                             transitionConfig = transitionConfig,
-                            watermarkConfig = watermarkConfig
+                            watermarkConfig = watermarkConfig,
+                            drawBackground = false
                         )
-                    } finally {
-                        inputSurface.unlockCanvasAndPost(canvas)
+
+                        // 3. Composite on GPU and stamp exact presentationTimeUs via eglPresentationTimeANDROID
+                        eglCompositor.drawFrameAndSwap(
+                            presentationTimeUs = presentationTimeUs,
+                            mediaConfig = mediaBackground,
+                            sourceWidth = sequentialDecoder?.displayWidth ?: width,
+                            sourceHeight = sequentialDecoder?.displayHeight ?: height,
+                            hasVideoTexture = hasVideoTex,
+                            overlayBitmap = overlayBitmap,
+                            fallbackBgBitmap = fallbackBgBitmap
+                        )
+                        if (fallbackBgBitmap != null && fallbackBgBitmap !== staticBgBitmap) {
+                            fallbackBgBitmap.recycle()
+                        }
+                    } else {
+                        // Fallback Software Canvas Path (only when EGL14 is unavailable)
+                        val frameBgBitmap: Bitmap? = extractBackgroundBitmapAtTimeMs(
+                            mediaBackground = mediaBackground,
+                            currentRecitationTimeMs = currentMs,
+                            totalRecitationDurationMs = totalAudioDurationMs,
+                            targetWidth = width,
+                            targetHeight = height,
+                            staticImageBitmap = staticBgBitmap,
+                            videoRetriever = videoBgRetriever,
+                            resolvedVideoDurationMs = effectiveBgDurationMs
+                        )
+                        val canvas = inputSurface.lockCanvas(null)
+                        try {
+                            frameRenderer.renderFrame(
+                                canvas = canvas,
+                                frameWidth = width,
+                                frameHeight = height,
+                                backgroundBitmap = frameBgBitmap,
+                                mediaConfig = mediaBackground,
+                                surahNameAr = surahNameAr,
+                                activeVerse = activeVerse,
+                                activeSegment = activeSegment,
+                                localVerseTimeMs = localVerseTimeMs,
+                                reciterNameAr = reciterNameAr,
+                                textConfig = textStyleConfig,
+                                headerConfig = headerConfig,
+                                transitionConfig = transitionConfig,
+                                watermarkConfig = watermarkConfig
+                            )
+                        } finally {
+                            inputSurface.unlockCanvasAndPost(canvas)
+                        }
+                        if (mediaBackground.isVideo && frameBgBitmap != null && frameBgBitmap !== staticBgBitmap) {
+                            frameBgBitmap.recycle()
+                        }
                     }
 
-                    if (mediaBackground.isVideo && frameBgBitmap != null && frameBgBitmap !== staticBgBitmap) {
-                        frameBgBitmap.recycle()
-                    }
-
-                    // Drain Video Encoder output
+                    // Drain available Video Encoder output buffers (preserve encoder's own monotonic PTS!)
                     while (true) {
-                        val outIndex = videoEncoder.dequeueOutputBuffer(bufferInfo, 10_000L)
+                        val outIndex = videoEncoder.dequeueOutputBuffer(bufferInfo, 2_000L)
                         if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
                             break
                         } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                            muxerVideoTrackIndex = muxer.addTrack(videoEncoder.outputFormat)
-                            if (encodedAudioPackets.audioFormat != null) {
-                                muxerAudioTrackIndex = muxer.addTrack(encodedAudioPackets.audioFormat)
+                            if (!muxerStarted) {
+                                muxerVideoTrackIndex = muxer.addTrack(videoEncoder.outputFormat)
+                                if (encodedAudioPackets.audioFormat != null) {
+                                    muxerAudioTrackIndex = muxer.addTrack(encodedAudioPackets.audioFormat)
+                                }
+                                muxer.start()
+                                muxerStarted = true
                             }
-                            muxer.start()
-                            muxerStarted = true
                         } else if (outIndex >= 0) {
                             val encodedData = videoEncoder.getOutputBuffer(outIndex)
                             if (encodedData != null && bufferInfo.size > 0 && muxerStarted) {
                                 if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                                     encodedData.position(bufferInfo.offset)
                                     encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                                    bufferInfo.presentationTimeUs = presentationTimeUs
                                     muxer.writeSampleData(muxerVideoTrackIndex, encodedData, bufferInfo)
                                     writtenVideoFramesCount++
                                 }
@@ -517,12 +625,12 @@ class Mp4VideoRenderEngine(
                         }
                     }
 
-                    if (frameIdx % 5 == 0 || frameIdx == totalFrames) {
+                    if (frameIdx % 10 == 0 || frameIdx == totalFrames) {
                         val progress = 0.08f + (frameIdx.toFloat() / totalFrames.toFloat()) * 0.78f
                         emit(
                             VideoExportState.Rendering(
                                 progressFraction = progress.coerceIn(0.08f, 0.86f),
-                                currentPhaseAr = "جاري رندرة إطارات الفيديو المتحركة ومزامنة الآية (${activeVerse.verseNumber})...",
+                                currentPhaseAr = "جاري رندرة إطارات الفيديو المتحركة (٣٠ إطار/ث) ومزامنة الآية (${activeVerse.verseNumber})...",
                                 renderedDurationMs = currentMs,
                                 totalDurationMs = totalAudioDurationMs
                             )
@@ -530,27 +638,38 @@ class Mp4VideoRenderEngine(
                     }
                 }
 
-                // Signal End Of Stream to Video Encoder and drain remaining frames
+                // Signal End Of Stream to Video Encoder and wait cleanly until BUFFER_FLAG_END_OF_STREAM
                 videoEncoder.signalEndOfInputStream()
-                var eosSpins = 0
-                while (eosSpins < 50) {
-                    eosSpins++
+                var eosTryAgainCount = 0
+                while (eosTryAgainCount < 200) {
                     val outIndex = videoEncoder.dequeueOutputBuffer(bufferInfo, 10_000L)
-                    if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER || outIndex < 0) {
-                        break
-                    }
-                    val encodedData = videoEncoder.getOutputBuffer(outIndex)
-                    if (encodedData != null && bufferInfo.size > 0 && muxerStarted) {
-                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                            encodedData.position(bufferInfo.offset)
-                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                            muxer.writeSampleData(muxerVideoTrackIndex, encodedData, bufferInfo)
-                            writtenVideoFramesCount++
+                    if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        eosTryAgainCount++
+                        continue
+                    } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxerStarted) {
+                            muxerVideoTrackIndex = muxer.addTrack(videoEncoder.outputFormat)
+                            if (encodedAudioPackets.audioFormat != null) {
+                                muxerAudioTrackIndex = muxer.addTrack(encodedAudioPackets.audioFormat)
+                            }
+                            muxer.start()
+                            muxerStarted = true
                         }
-                    }
-                    videoEncoder.releaseOutputBuffer(outIndex, false)
-                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        break
+                    } else if (outIndex >= 0) {
+                        eosTryAgainCount = 0
+                        val encodedData = videoEncoder.getOutputBuffer(outIndex)
+                        if (encodedData != null && bufferInfo.size > 0 && muxerStarted) {
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                                encodedData.position(bufferInfo.offset)
+                                encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                                muxer.writeSampleData(muxerVideoTrackIndex, encodedData, bufferInfo)
+                                writtenVideoFramesCount++
+                            }
+                        }
+                        videoEncoder.releaseOutputBuffer(outIndex, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            break
+                        }
                     }
                 }
 
@@ -576,6 +695,9 @@ class Mp4VideoRenderEngine(
             } catch (_: Exception) {
                 hardwareEncodingSucceeded = false
             } finally {
+                try { sequentialDecoder?.release() } catch (_: Exception) {}
+                try { eglCompositor?.release() } catch (_: Exception) {}
+                try { overlayBitmap?.recycle() } catch (_: Exception) {}
                 try { videoEncoder?.stop() } catch (_: Exception) {}
                 try { videoEncoder?.release() } catch (_: Exception) {}
                 try { inputSurface?.release() } catch (_: Exception) {}
@@ -757,6 +879,7 @@ class Mp4VideoRenderEngine(
                     }
                 }
 
+                var decodeTryAgain = 0
                 val outIdx = decoder.dequeueOutputBuffer(bufferInfo, 10_000L)
                 if (outIdx >= 0) {
                     val outBuf = decoder.getOutputBuffer(outIdx)
@@ -773,7 +896,8 @@ class Mp4VideoRenderEngine(
                         outputDone = true
                     }
                 } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
-                    break
+                    decodeTryAgain++
+                    if (decodeTryAgain > 80) break
                 }
             }
         } catch (_: Exception) {
@@ -868,6 +992,7 @@ class Mp4VideoRenderEngine(
             var outputDone = false
             val bytesPerSecond = sampleRate * channelCount * 2
 
+            var aacEosRetries = 0
             while (!outputDone) {
                 if (!inputDone) {
                     val inIdx = encoder.dequeueInputBuffer(10_000L)
@@ -897,6 +1022,7 @@ class Mp4VideoRenderEngine(
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     outputFormat = encoder.outputFormat
                 } else if (outIdx >= 0) {
+                    aacEosRetries = 0
                     val outBuf = encoder.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0) {
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
@@ -918,7 +1044,8 @@ class Mp4VideoRenderEngine(
                         outputDone = true
                     }
                 } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
-                    break
+                    aacEosRetries++
+                    if (aacEosRetries > 120) break
                 }
             }
         } catch (_: Exception) {
@@ -994,7 +1121,7 @@ class Mp4VideoRenderEngine(
             if (videoTrackIndex >= 0) {
                 extractor.selectTrack(videoTrackIndex)
                 val sampleBuf = ByteBuffer.allocate(256 * 1024)
-                while (videoSampleCount < 600) {
+                while (videoSampleCount < 6000) {
                     sampleBuf.clear()
                     val sz = extractor.readSampleData(sampleBuf, 0)
                     if (sz < 0) break
@@ -1028,13 +1155,22 @@ class Mp4VideoRenderEngine(
             if (hasA != null) hasAudioTrack = true
 
             if (isVideoBackground && actualDurationMs >= 1000L) {
-                val f1 = retriever.getFrameAtTime(100_000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                val f2 = retriever.getFrameAtTime((actualDurationMs * 500L), MediaMetadataRetriever.OPTION_CLOSEST)
-                if (f1 != null && f2 != null) {
-                    extractedFramesChange = !areBitmapsVisuallyIdentical(f1, f2)
+                // Sample multiple timestamps across the exported MP4 (10%, 35%, 65%, 90%)
+                val sampleTimesUs = listOf(0.10, 0.35, 0.65, 0.90).map { frac ->
+                    ((actualDurationMs * frac).toLong().coerceIn(50L, actualDurationMs - 50L)) * 1000L
                 }
-                f1?.recycle()
-                f2?.recycle()
+                val sampledBitmaps = sampleTimesUs.mapNotNull { tUs ->
+                    retriever.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                }
+                if (sampledBitmaps.size >= 2) {
+                    for (i in 0 until sampledBitmaps.lastIndex) {
+                        if (!areBitmapsVisuallyIdentical(sampledBitmaps[i], sampledBitmaps[i + 1])) {
+                            extractedFramesChange = true
+                            break
+                        }
+                    }
+                }
+                sampledBitmaps.forEach { it.recycle() }
             }
         } catch (_: Exception) {
             canOpenWithAndroidMedia = false

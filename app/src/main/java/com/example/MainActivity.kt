@@ -4,6 +4,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -40,7 +47,6 @@ fun TasneemApp(
     val backgroundStyle by viewModel.backgroundStyle.collectAsStateWithLifecycle()
     val colorTheme by viewModel.colorTheme.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val playbackSyncState by viewModel.playbackSyncState.collectAsStateWithLifecycle()
     val previewReciterId by viewModel.previewReciterId.collectAsStateWithLifecycle()
 
     TasneemTheme(
@@ -60,24 +66,36 @@ fun TasneemApp(
                     }
                 )
 
-                // Screen Content (No bottom navigation bar, no login, no clutter)
-                when (uiState.currentScreen) {
-                    TasneemScreen.HOME -> {
+                // Screen Content with lightweight animated transition between Home and Studio
+                // Keeps STUDIO and FULLSCREEN_PREVIEW in the same branch so video playback & scroll state stay intact
+                val isHome = uiState.currentScreen == TasneemScreen.HOME
+                AnimatedContent(
+                    targetState = isHome,
+                    transitionSpec = {
+                        if (targetState) {
+                            (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { -it / 10 }) togetherWith
+                                (fadeOut(tween(140)) + slideOutHorizontally(tween(140)) { it / 10 })
+                        } else {
+                            (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 10 }) togetherWith
+                                (fadeOut(tween(140)) + slideOutHorizontally(tween(140)) { -it / 10 })
+                        }
+                    },
+                    label = "tasneem_screen_transition",
+                    modifier = Modifier.weight(1f)
+                ) { showingHome ->
+                    if (showingHome) {
                         TasneemHomeScreen(
                             uiState = uiState,
                             onStartCreateVideo = viewModel::navigateToStudio,
                             onQuickOpenSurahSelector = { viewModel.setSurahSelectorVisible(true) },
                             onQuickOpenReciterSelector = { viewModel.setReciterSelectorVisible(true) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxSize()
                         )
-                    }
-
-                    TasneemScreen.STUDIO, TasneemScreen.FULLSCREEN_PREVIEW -> {
+                    } else {
                         TasneemStudioScreen(
                             uiState = uiState,
-                            playbackSyncState = playbackSyncState,
                             viewModel = viewModel,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
